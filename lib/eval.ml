@@ -1,115 +1,273 @@
 (* Harry Nguyen, Huy Phan, Hoa Nguyen, Duc The Bui *)
 open Exp
 
-let is_value = Subst.is_value
-let subst = Subst.subst
+(*
+ * value : Exp.ast -> bool
+ * REQUIRES: true
+ * ENSURES: value expr |-*-> true if expr is a value. Otherwise, false
+ *)
+let rec value expr =
+  match expr with
+  | Base (Int _ | Bool _ | Unit | Nil) -> true
+  | UnOp (Fun _, _) | UnOp (RecFun _, _) -> true
+  | BinOp ((Pair | Cons), left, right) -> value left && value right
+  | _ -> false
 
 (*
- * compare_values : Exp.ast -> Exp.ast -> int
- * REQUIRES: v1 and v2 are values of the same type.
- * ENSURES: structural comparison exactly like OCaml's compare:
- *          lexicographic on pairs and lists, [] below any cons cell.
- *          Raises Invalid_argument "compare: functional value" on functions.
+ * occurs : string -> Exp.ast -> bool
+ * REQUIRES: true
+ * ENSURES: occurs name expr |-*-> true if name occurs free in expr. Otherwise, false
  *)
-let rec compare_values (v1 : ast) (v2 : ast) : int =
-  match v1, v2 with
-  | UnOp ((Fun _ | RecFun _), _), _ | _, UnOp ((Fun _ | RecFun _), _) ->
-    raise (Invalid_argument "compare: functional value")
-  | Base (Int a), Base (Int b) -> compare a b
-  | Base (Bool a), Base (Bool b) -> compare a b
-  | Base Unit, Base Unit -> 0
-  | Base Nil, Base Nil -> 0
-  | Base Nil, BinOp (Cons, _, _) -> -1
-  | BinOp (Cons, _, _), Base Nil -> 1
-  | BinOp (Cons, h1, t1), BinOp (Cons, h2, t2)
-  | BinOp (Pair, h1, t1), BinOp (Pair, h2, t2) ->
-    let c = compare_values h1 h2 in
-    if c <> 0 then c else compare_values t1 t2
-  | _ -> raise (Invalid_argument "compare: incompatible values")
+let rec occurs name expr =
+  let inside = occurs name in
+  match expr with
+  | Base (Var x) -> x = name
+  | Base _ -> false
+  | UnOp (Fun x, body) -> x <> name && inside body
+  | UnOp (RecFun (f, x), body) -> name <> f && name <> x && inside body
+  | UnOp (_, arg) -> inside arg
+  | BinOp (Let x, rhs, body) -> inside rhs || (name <> x && inside body)
+  | BinOp (LetRec (f, x), body, rest) ->
+      name <> f && ((name <> x && inside body) || inside rest)
+  | BinOp (MatchP (x, y), pair, body) ->
+      inside pair || (name <> x && name <> y && inside body)
+  | BinOp (_, left, right) -> inside left || inside right
+  | TrinOp (MatchL (h, t), list, empty, body) ->
+      inside list || inside empty || (name <> h && name <> t && inside body)
+  | TrinOp (Cond, test, yes, no) -> inside test || inside yes || inside no
+
+(*
+ * replace : (string * Exp.ast) list -> Exp.ast -> Exp.ast
+ * REQUIRES: true
+ * ENSURES: replace bindings expr |-*-> expr' where each free occurrence of a
+ *          name in bindings is replaced by its associated expression.
+ *)
+ let rec replace bindings expr =
+    let bind x bindings bodies reserved =
+      let outer = List.remove_assoc x bindings in
+      let used_in_body name =
+        List.exists (fun body -> occurs name body) bodies
+      in
+      let capture (name, replacement) =
+        used_in_body name && occurs x replacement
+      in
+      let rec fresh name =
+        let used_in_bindings =
+          List.exists
+            (fun (key, replacement) -> key = name || occurs name replacement)
+            outer
+        in
+        if List.mem name reserved || used_in_body name || used_in_bindings
+        then fresh (name ^ "'")
+        else name
+      in
+      if List.exists capture outer then
+        let new_x = fresh (x ^ "'") in
+        (new_x, (x, Base (Var new_x)) :: outer)
+      else
+        (x, outer)
+    in
+    match expr with
+    | Base (Var x) ->
+        begin
+          match List.assoc_opt x bindings with
+          | Some replacement -> replacement
+          | None -> expr
+        end
+    | Base _ -> expr
+    | UnOp (Fun x, body) ->
+        let (new_x, local) = bind x bindings [body] [] in
+        UnOp (Fun new_x, replace local body)
+    | UnOp (RecFun (f, x), body) ->
+        let (new_f, scope) = bind f bindings [body] [x] in
+        let (new_x, local) = bind x scope [body] [] in
+        UnOp (RecFun (new_f, new_x), replace local body)
+    | UnOp (op, arg) ->
+        UnOp (op, replace bindings arg)
+    | BinOp (Let x, rhs, body) ->
+        let (new_x, local) = bind x bindings [body] [] in
+        BinOp (Let new_x, replace bindings rhs, replace local body)
+    | BinOp (LetRec (f, x), body, rest) ->
+        let (new_f, scope) = bind f bindings [body; rest] [x] in
+        let (new_x, local) = bind x scope [body] [] in
+        BinOp (LetRec (new_f, new_x), replace local body, replace scope rest)
+    | BinOp (MatchP (x, y), pair, body) ->
+        let (new_x, scope) = bind x bindings [body] [y] in
+        let (new_y, local) = bind y scope [body] [] in
+        BinOp (MatchP (new_x, new_y), replace bindings pair, replace local body)
+    | BinOp (op, left, right) ->
+        BinOp (op, replace bindings left, replace bindings right)
+    | TrinOp (MatchL (h, t), lst, empty, body) ->
+        let (new_h, scope) = bind h bindings [body] [t] in
+        let (new_t, local) = bind t scope [body] [] in
+        TrinOp (MatchL (new_h, new_t),
+                replace bindings lst,
+                replace bindings empty,
+                replace local body)
+    | TrinOp (Cond, test, yes, no) ->
+        TrinOp (Cond, replace bindings test,
+                      replace bindings yes,
+                      replace bindings no)
+
+(*
+ * compare_values : Exp.ast -> Exp.ast -> int option
+ * REQUIRES: left and right are fully evaluated values.
+ * ENSURES: compare_values left right |-*-> Some n, where n is negative if
+ *          left < right, zero if left = right, and positive if left > right.
+ *          Returns None for unmatched cases. 
+ *)
+let rec compare_values left right =
+  match left, right with
+  | Base (Int a), Base (Int b) -> Some (Int.compare a b)
+  | Base (Bool a), Base (Bool b) -> Some (Bool.compare a b)
+  | Base Unit, Base Unit | Base Nil, Base Nil -> Some 0
+  | Base Nil, BinOp (Cons, _, _) -> Some (-1)
+  | BinOp (Cons, _, _), Base Nil -> Some 1
+  | BinOp (Pair, a, b), BinOp (Pair, c, d)
+  | BinOp (Cons, a, b), BinOp (Cons, c, d) ->
+      (match compare_values a c with
+       | Some 0 -> compare_values b d
+       | order -> order)
+  | UnOp ((Fun _ | RecFun _), _), UnOp ((Fun _ | RecFun _), _) ->
+      invalid_arg "compare: functional value"
+  | _ -> None
 
 (*
  * step : Exp.ast -> Exp.ast option
  * REQUIRES: true
- * ENSURES: step e = Some e' if e takes one reduction step to e', None if e is a value
- *          or is stuck. Subexpressions are evaluated right-to-left, except && and ||
- *          which are left-to-right and short-circuit.
+ * ENSURES: step expr |-*-> Some expr' if expr reduces to expr' in one step.
+ *          Returns None if no step is possible. 
  *)
-let rec step (e : ast) : ast option =
-  if is_value e then None
-  else
-    match e with
-    | Base _ | UnOp ((Fun _ | RecFun _), _) -> None
-
+let rec step expr =
+    let next child rebuild =
+      match step child with
+      | Some child' -> Some (rebuild child')
+      | None -> None
+    in
+    let comparison test left right =
+      match compare_values left right with
+      | Some order -> Some (Base (Bool (test order 0)))
+      | None -> None
+    in
+    match expr with
+    (* Base values and functions *)
+    | Base _ -> None
+    | UnOp (Fun _, _) | UnOp (RecFun _, _) -> None
+  
+    (* Unary operators *)
     | UnOp (Not, Base (Bool b)) -> Some (Base (Bool (not b)))
     | UnOp (Neg, Base (Int n)) -> Some (Base (Int (-n)))
-    | UnOp ((Not | Neg) as op, e1) -> Option.map (fun e1' -> UnOp (op, e1')) (step e1)
-
-    (* short-circuit, left to right *)
-    | BinOp (And, Base (Bool true), e2) -> Some e2
-    | BinOp (And, (Base (Bool false) as f), _) -> Some f
-    | BinOp (Or, (Base (Bool true) as t), _) -> Some t
-    | BinOp (Or, Base (Bool false), e2) -> Some e2
-    | BinOp ((And | Or) as op, e1, e2) -> Option.map (fun e1' -> BinOp (op, e1', e2)) (step e1)
-
-    (* let *)
-    | BinOp (Let x, e1, e2) ->
-      if is_value e1 then Some (subst x e1 e2)
-      else Option.map (fun e1' -> BinOp (Let x, e1', e2)) (step e1)
-
-    | BinOp (LetRec (f, x), body, e2) ->
-      Some (subst f (UnOp (RecFun (f, x), body)) e2)
-
-    (* pair match *)
-    | BinOp (MatchP (x, y), BinOp (Pair, v1, v2), e2) when is_value v1 && is_value v2 ->
-      Some (subst x v1 (subst y v2 e2))
-    | BinOp (MatchP (x, y), e1, e2) ->
-      Option.map (fun e1' -> BinOp (MatchP (x, y), e1', e2)) (step e1)
-
-    (* every other binary operator: right operand first, then left *)
-    | BinOp (op, e1, e2) when not (is_value e2) ->
-      Option.map (fun e2' -> BinOp (op, e1, e2')) (step e2)
-    | BinOp (op, e1, e2) when not (is_value e1) ->
-      Option.map (fun e1' -> BinOp (op, e1', e2)) (step e1)
-    | BinOp (op, v1, v2) -> step_values op v1 v2
-
-    | TrinOp (Cond, Base (Bool true), e2, _) -> Some e2
-    | TrinOp (Cond, Base (Bool false), _, e3) -> Some e3
-    | TrinOp (Cond, e1, e2, e3) ->
-      Option.map (fun e1' -> TrinOp (Cond, e1', e2, e3)) (step e1)
-
-    | TrinOp (MatchL _, Base Nil, e2, _) -> Some e2
-    | TrinOp (MatchL (x, xs), BinOp (Cons, v1, v2), _, e3) when is_value v1 && is_value v2 ->
-      Some (subst x v1 (subst xs v2 e3))
-    | TrinOp (MatchL (x, xs), e1, e2, e3) ->
-      Option.map (fun e1' -> TrinOp (MatchL (x, xs), e1', e2, e3)) (step e1)
-
-(* step_values : binOp -> ast -> ast -> ast option, both operands are values *)
-and step_values (op : binOp) (v1 : ast) (v2 : ast) : ast option =
-  match op, v1, v2 with
-  | Add, Base (Int a), Base (Int b) -> Some (Base (Int (a + b)))
-  | Sub, Base (Int a), Base (Int b) -> Some (Base (Int (a - b)))
-  | Mul, Base (Int a), Base (Int b) -> Some (Base (Int (a * b)))
-  | Div, Base (Int a), Base (Int b) ->
-    if b = 0 then raise Division_by_zero else Some (Base (Int (a / b)))
-  | Eq, _, _ -> Some (Base (Bool (compare_values v1 v2 = 0)))
-  | Neq, _, _ -> Some (Base (Bool (compare_values v1 v2 <> 0)))
-  | Lt, _, _ -> Some (Base (Bool (compare_values v1 v2 < 0)))
-  | Gt, _, _ -> Some (Base (Bool (compare_values v1 v2 > 0)))
-  | Leq, _, _ -> Some (Base (Bool (compare_values v1 v2 <= 0)))
-  | Geq, _, _ -> Some (Base (Bool (compare_values v1 v2 >= 0)))
-  | App, UnOp (Fun x, body), _ -> Some (subst x v2 body)
-  | App, (UnOp (RecFun (f, x), body) as fv), _ ->
-    let body' = if f = x then body else subst f fv body in
-    Some (subst x v2 body')
-  | _ -> None
+    | UnOp (op, arg) ->
+        next arg (fun arg' -> UnOp (op, arg'))
+  
+    (* Conditional expressions *)
+    | TrinOp (Cond, Base (Bool true), yes, _) -> Some yes
+    | TrinOp (Cond, Base (Bool false), _, no) -> Some no
+    | TrinOp (Cond, test, yes, no) ->
+        next test (fun test' -> TrinOp (Cond, test', yes, no))
+  
+    (* AND *)
+    | BinOp (And, Base (Bool false), _) -> Some (Base (Bool false))
+    | BinOp (And, Base (Bool true), right) -> Some right
+    | BinOp (And, left, right) ->
+        next left (fun left' -> BinOp (And, left', right))
+  
+    (* OR *)
+    | BinOp (Or, Base (Bool true), _) -> Some (Base (Bool true))
+    | BinOp (Or, Base (Bool false), right) -> Some right
+    | BinOp (Or, left, right) ->
+        next left (fun left' -> BinOp (Or, left', right))
+  
+    (* Let binding *)
+    | BinOp (Let x, rhs, body) ->
+        if value rhs then
+          Some (replace [(x, rhs)] body)
+        else
+          next rhs (fun rhs' -> BinOp (Let x, rhs', body))
+  
+    (* Recursive let binding *)
+    | BinOp (LetRec (f, x), body, rest) ->
+        let fn = UnOp (RecFun (f, x), body) in
+        Some (replace [(f, fn)] rest)
+  
+    (* Pair matching *)
+    | BinOp (MatchP (x, y), pair, body) ->
+        if value pair then
+          begin
+            match pair with
+            | BinOp (Pair, a, b) ->
+                Some (replace [(x, a); (y, b)] body)
+            | _ -> None
+          end
+        else
+          next pair (fun pair' -> BinOp (MatchP (x, y), pair', body))
+  
+    (* List matching *)
+    | TrinOp (MatchL (h, t), lst, empty, body) ->
+        if value lst then
+          begin
+            match lst with
+            | Base Nil -> Some empty
+            | BinOp (Cons, head, tail) ->
+                Some (replace [(h, head); (t, tail)] body)
+            | _ -> None
+          end
+        else
+          next lst (fun lst' ->
+            TrinOp (MatchL (h, t), lst', empty, body))
+  
+    (* Evaluate remaining binary operators from right to left *)
+    | BinOp (op, left, right) ->
+        if value right then
+          begin
+            if value left then
+              begin
+                match op, left, right with
+  
+                (* Arithmetic *)
+                | Add, Base (Int a), Base (Int b) ->
+                    Some (Base (Int (a + b)))
+                | Sub, Base (Int a), Base (Int b) ->
+                    Some (Base (Int (a - b)))
+                | Mul, Base (Int a), Base (Int b) ->
+                    Some (Base (Int (a * b)))
+                | Div, Base (Int a), Base (Int b) ->
+                    if b = 0 then raise Division_by_zero
+                    else Some (Base (Int (a / b)))
+  
+                (* Function application *)
+                | App, UnOp (Fun x, body), arg ->
+                    Some (replace [(x, arg)] body)
+  
+                (* Recursive function application *)
+                | App, UnOp (RecFun (f, x), body), arg ->
+                    if f = x then
+                      Some (replace [(x, arg)] body)
+                    else
+                      let fn = UnOp (RecFun (f, x), body) in
+                      Some (replace [(x, arg); (f, fn)] body)
+  
+                (* Comparisons *)
+                | Eq, a, b -> comparison (=) a b
+                | Neq, a, b -> comparison (<>) a b
+                | Lt, a, b -> comparison (<) a b
+                | Leq, a, b -> comparison (<=) a b
+                | Gt, a, b -> comparison (>) a b
+                | Geq, a, b -> comparison (>=) a b
+                | _ -> None
+              end
+            else
+              next left (fun left' -> BinOp (op, left', right))
+          end
+        else
+          next right (fun right' -> BinOp (op, left, right'))
 
 (*
  * eval : Exp.ast -> Exp.ast
  * REQUIRES: true
- * ENSURES: eval e |-*-> v, a value. May loop forever, or raise Division_by_zero /
- *          Invalid_argument "compare: functional value" like OCaml.
+ * ENSURES: eval e |-*-> v, a value in accordance to evaluation rules. 
  *)
-let rec eval (e : ast) : ast =
-  match step e with
-  | Some e' -> eval e'
-  | None -> e
+let rec eval expr =
+  match step expr with
+  | Some result -> eval result
+  | None -> expr
