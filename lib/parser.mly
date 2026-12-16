@@ -1,4 +1,4 @@
-/* Harry Nguyen, Huy Phan, Hoa Nguyen, Duc The Bui */
+(* Harry Nguyen *)
 %{
     open Exp
 %}
@@ -10,8 +10,8 @@
 %token IF THEN ELSE REC TRUE FALSE NOT EQ NEQ GEQ LEQ GT LT AND OR
 %token EOF
 
-/* Lowest precedence first. let/fun/if/match extend as far right as possible,
-   exactly like OCaml, so they may appear as the right operand of an operator. */
+(* Lowest precedence first. let/fun/if/match extend as far right as possible
+ so they may appear as the right operand of an operator *)
 %nonassoc IN ARROW ELSE
 %right OR
 %right AND
@@ -54,13 +54,13 @@ exp:
         | e = unary { e }
         ;
 
-/* unary minus: may be repeated ("- - 1"), binds tighter than * and / */
+(* unary minus: may be repeated ("- - 1"), binds tighter than * and / *)
 unary:
         | MINUS; e = unary { UnOp (Neg, e) }
         | e = app { e }
         ;
 
-/* function application and logical negation, left associative */
+(* function application and logical negation, left associative *)
 app:
         | e1 = app; e2 = atom { BinOp (App, e1, e2) }
         | NOT; e = atom { UnOp (Not, e) }

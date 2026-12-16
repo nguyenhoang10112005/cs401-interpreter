@@ -1,4 +1,4 @@
-(* Harry Nguyen, Huy Phan, Hoa Nguyen, Duc The Bui *)
+(* Huy Phan *)
 (* 
  * unify: (Type.ty * Type.ty) list -> (int * Type.ty) list option
  * REQUIRES: A list of pairs of types. Each pair is an equality constraint.
@@ -9,7 +9,6 @@
  *             4. If the constraint a = a exists, it can just be removed.
  *             5. If the constraint a = t for some type variable a, then a should be replaced with t everywhere in the remaining constraints.
  *          Return a unifier or None if NWT.
- * Harry Nguyen, Huy Phan, Hoa Nguyen, Duc The Bui
  *)
  let unify (typeList: (Type.ty * Type.ty) list) : (int * Type.ty) list option =
   (*
@@ -68,8 +67,8 @@
 (*
  * infer: Exp.ast -> Type.ty option
  * REQUIRES: true
- * ENSURES: infer tree = Some t if tree has type t (monomorphic typing, no let-polymorphism),
- *          None if tree is not well typed (this includes unbound variables).
+ * ENSURES: infer tree = Some t if tree has type t,
+ *          None if tree is not well typed.
  *)
 exception Unbound
 

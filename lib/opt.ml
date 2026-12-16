@@ -1,17 +1,26 @@
-(* Harry Nguyen, Huy Phan, Hoa Nguyen, Duc The Bui *)
+(* Duc The Bui *)
 
 open Exp
 
-(* Only fully evaluated expressions may be substituted or compared. *)
+(*
+ * value : Exp.ast -> bool
+ * REQUIRES: true
+ * ENSURES: value exp |-*-> true if exp is a value, and false otherwise.
+ *)
 let rec value = function
   | Base (Int _ | Bool _ | Unit | Nil) -> true
   | UnOp (Fun _, _) | UnOp (RecFun _, _) -> true
   | BinOp ((Pair | Cons), left, right) -> value left && value right
   | _ -> false
 
-(* Reuse the evaluator's capture-avoiding substitution and comparison rules.
-   Never take a step that could apply a recursive function. Exceptional steps
-   are left in the program so that they occur at the original evaluation time. *)
+(*
+ * constProp : Exp.ast -> Exp.ast
+ * REQUIRES: exp is well-typed.
+ * ENSURES: constProp exp |-*-> exp' where exp' is extensionally equivalent
+ *          to exp with constant expressions reduced and let-bound values
+ *          substituted. Recursive function applications and expressions
+ *          that would raise exceptions are unreduced.
+ *)
 let rec constProp exp =
   let reduce candidate =
     try
@@ -41,8 +50,13 @@ let rec constProp exp =
        | Base (Bool false) -> constProp right
        | _ -> BinOp (Or, left', constProp right))
   | BinOp (LetRec (f, x), body, rest) ->
-      (* A recursive function is a value; replacing its binding is safe, but
-         application of that value must remain for the evaluator. *)
+(*
+ * reduce : Exp.ast -> Exp.ast
+ * REQUIRES: candidate can be stepped without applying a recursive function.
+ * ENSURES: reduce candidate |-*-> an optimized expression if a step is
+ *          possible. Otherwise, returns candidate if no step is possible
+ *          or the step raises an exception.
+ *)
       reduce (BinOp (LetRec (f, x), constProp body, rest))
   | BinOp (Let x, bound, body) ->
       let bound' = constProp bound in

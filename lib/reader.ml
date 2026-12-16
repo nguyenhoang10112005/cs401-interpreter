@@ -1,4 +1,4 @@
-(* Harry Nguyen, Huy Phan, Hoa Nguyen, Duc The Bui *)
+(* Harry Nguyen *)
 
 (*
  * string_of_file : string -> string

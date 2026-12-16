@@ -1,4 +1,4 @@
-(* Harry Nguyen, Huy Phan, Hoa Nguyen, Duc The Bui *)
+(* Huy Phan *)
 {
     open Parser
 }
@@ -64,4 +64,3 @@ rule tokenize = parse
     | whitespace { tokenize lexbuf }
     | eof { EOF }
     | _ as c { failwith ("unexpected character: " ^ (Char.escaped c)) }
-    

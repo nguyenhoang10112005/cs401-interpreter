@@ -1,4 +1,4 @@
-(* Harry Nguyen, Huy Phan, Hoa Nguyen, Duc The Bui *)
+(* Hoa Nguyen *)
 open Exp
 
 (*
@@ -265,7 +265,7 @@ let rec step expr =
 (*
  * eval : Exp.ast -> Exp.ast
  * REQUIRES: true
- * ENSURES: eval e |-*-> v, a value in accordance to evaluation rules. 
+ * ENSURES: eval e |-*-> v, a value in according to evaluation rules. 
  *)
 let rec eval expr =
   match step expr with
