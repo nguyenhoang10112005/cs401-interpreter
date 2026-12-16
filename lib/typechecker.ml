@@ -1,3 +1,4 @@
+(* Harry Nguyen, Huy Phan, Hoa Nguyen, Duc The Bui *)
 (* 
  * unify: (Type.ty * Type.ty) list -> (int * Type.ty) list option
  * REQUIRES: A list of pairs of types. Each pair is an equality constraint.
@@ -8,7 +9,7 @@
  *             4. If the constraint a = a exists, it can just be removed.
  *             5. If the constraint a = t for some type variable a, then a should be replaced with t everywhere in the remaining constraints.
  *          Return a unifier or None if NWT.
- * Kien Le
+ * Harry Nguyen, Huy Phan, Hoa Nguyen, Duc The Bui
  *)
  let unify (typeList: (Type.ty * Type.ty) list) : (int * Type.ty) list option =
   (*
@@ -64,256 +65,116 @@
   | None -> None
   | Some(sol) -> Some (reduce sol)
 
-(* 
+(*
  * infer: Exp.ast -> Type.ty option
  * REQUIRES: true
- * ENSURES: infer tree -> Some t:ty is the type of tree, None if tree is NWT.
- * Kien Le
+ * ENSURES: infer tree = Some t if tree has type t (monomorphic typing, no let-polymorphism),
+ *          None if tree is not well typed (this includes unbound variables).
  *)
+exception Unbound
+
 let infer (tree: Exp.ast) : Type.ty option =
-  let r = ref 0 in
-  let get () = (r := !r + 1; !r) in
+  let counter = ref 0 in
+  let fresh () : Type.ty = (counter := !counter + 1; Type.Var !counter) in
+  let constraints : (Type.ty * Type.ty) list ref = ref [] in
+  let eq (a: Type.ty) (b: Type.ty) : unit = constraints := (a, b) :: !constraints in
 
-  (*
-   * astTyping: Exp.ast ->
-   *            (int * string) list ->
-   *            (int * Exp.ast) list ->
-   *            (string * int) list ->
-   *            (Interpreter.Type.ty * Interpreter.Type.ty) list ->
-   *            int
-   *            * (int * string) list
-   *            * (int * Exp.ast) list
-   *            * (string * int) list
-   *            * (Interpreter.Type.ty * Interpreter.Type.ty) list
-   * ENSURES: astTyping tree [] [] [] [] -> id of the current expression
-   *                                        varID: list of every variable's ID
-   *                                        expID: list of every expression's ID
-   *                                        env: the current environment of the expression
-   *                                        typeList: the list of constraints for unification process
-   *)
-  let rec astTyping (tree: Exp.ast)
-    (varID: (int * string) list)
-    (expID: (int * Exp.ast) list)
-    (env: (string * int) list)
-    (typeList: (Type.ty * Type.ty) list)
-    : int * (int * string) list * (int * Exp.ast) list * (string * int) list * (Type.ty * Type.ty) list =
+  (* gen env e: the type (a type variable or a type) of e under env, adding constraints *)
+  let rec gen (env: (string * Type.ty) list) (e: Exp.ast) : Type.ty =
+    match e with
+    | Exp.Base (Exp.Var x) ->
+      begin match List.assoc_opt x env with
+        | Some t -> t
+        | None -> raise Unbound
+      end
+    | Exp.Base (Exp.Int _) -> Type.Int
+    | Exp.Base (Exp.Bool _) -> Type.Bool
+    | Exp.Base Exp.Unit -> Type.Unit
+    | Exp.Base Exp.Nil -> Type.List (fresh ())
 
-    let addVar (id: int) (s: string) (env: (string * int) list) : (string * int) list =
-      (s, id) :: List.remove_assoc s env
-    in
+    | Exp.UnOp (Exp.Not, e1) ->
+      eq (gen env e1) Type.Bool; Type.Bool
+    | Exp.UnOp (Exp.Neg, e1) ->
+      eq (gen env e1) Type.Int; Type.Int
+    | Exp.UnOp (Exp.Fun x, body) ->
+      let a = fresh () in
+      let tb = gen ((x, a) :: env) body in
+      Type.Fun (a, tb)
+    | Exp.UnOp (Exp.RecFun (f, x), body) ->
+      let a = fresh () in
+      let r = fresh () in
+      let tb = gen ((f, Type.Fun (a, r)) :: (x, a) :: env) body in
+      eq tb r;
+      Type.Fun (a, r)
 
-    let findVar (s: string) (env: (string * int) list) : int option =
-      try Some (List.assoc s env)
-      with Not_found -> None
-    in
-    
-    let baseTyping (x: Exp.base) (varID: (int * string) list) (expID: (int * Exp.ast) list) (env: (string * int) list) (typeList: (Type.ty * Type.ty) list) 
-    : int * (int * string) list * (int * Exp.ast) list * (string * int) list * (Type.ty * Type.ty) list =
-      match x with
-      | Var s ->
-        let id = get () in
-        begin
-        match findVar s env with
-          | Some existing_id ->
-            let typeList' : (Type.ty * Type.ty) list = (Var(id), Var(existing_id)) :: typeList in
-            id, varID, expID, env, typeList'
-          | None -> failwith ("Unbound value " ^ s)
-            (* let varID' = (id, s) :: varID in
-            let env' = addVar id s env in
-            id, varID', expID, env', typeList *)
-        end
-      | Int _ ->
-        let id = get () in
-        let typeList' : (Type.ty * Type.ty) list = (Var(id), Int) :: typeList in
-        id, varID, expID, env, typeList'
-      | Bool _ ->
-        let id = get () in
-        let typeList' : (Type.ty * Type.ty) list = (Var(id), Bool) :: typeList in
-        id, varID, expID, env, typeList'
-      | Unit ->
-        let id = get () in
-        let typeList' : (Type.ty * Type.ty) list = (Var(id), Unit) :: typeList in
-        id, varID, expID, env, typeList'
-      | Nil ->
-        let id = get () in
-        let list_ty : Type.ty = List (Var(id)) in
-        let typeList' : (Type.ty * Type.ty) list = (list_ty, list_ty) :: typeList in
-        id, varID, expID, env, typeList'
-    in
+    | Exp.BinOp ((Exp.Add | Exp.Sub | Exp.Mul | Exp.Div), e1, e2) ->
+      eq (gen env e1) Type.Int; eq (gen env e2) Type.Int; Type.Int
+    | Exp.BinOp ((Exp.Eq | Exp.Neq | Exp.Geq | Exp.Leq | Exp.Gt | Exp.Lt), e1, e2) ->
+      let t1 = gen env e1 in
+      let t2 = gen env e2 in
+      eq t1 t2; Type.Bool
+    | Exp.BinOp ((Exp.And | Exp.Or), e1, e2) ->
+      eq (gen env e1) Type.Bool; eq (gen env e2) Type.Bool; Type.Bool
+    | Exp.BinOp (Exp.App, e1, e2) ->
+      let t1 = gen env e1 in
+      let t2 = gen env e2 in
+      let r = fresh () in
+      eq t1 (Type.Fun (t2, r)); r
+    | Exp.BinOp (Exp.Cons, e1, e2) ->
+      let t1 = gen env e1 in
+      let t2 = gen env e2 in
+      eq t2 (Type.List t1); Type.List t1
+    | Exp.BinOp (Exp.Pair, e1, e2) ->
+      let t1 = gen env e1 in
+      let t2 = gen env e2 in
+      Type.Pair (t1, t2)
+    | Exp.BinOp (Exp.MatchP (x, y), e1, e2) ->
+      let a = fresh () in
+      let b = fresh () in
+      eq (gen env e1) (Type.Pair (a, b));
+      gen ((x, a) :: (y, b) :: env) e2
+    | Exp.BinOp (Exp.Let x, e1, e2) ->
+      let t1 = gen env e1 in
+      gen ((x, t1) :: env) e2
+    | Exp.BinOp (Exp.LetRec (f, x), e1, e2) ->
+      let a = fresh () in
+      let r = fresh () in
+      let ft = Type.Fun (a, r) in
+      let tb = gen ((f, ft) :: (x, a) :: env) e1 in
+      eq tb r;
+      gen ((f, ft) :: env) e2
 
-    let unOpTyping (x: Exp.unOp) (tree1: Exp.ast) (varID: (int * string) list) (expID: (int * Exp.ast) list) (env: (string * int) list) (typeList: (Type.ty * Type.ty) list) 
-    : int * (int * string) list * (int * Exp.ast) list * (string * int) list * (Type.ty * Type.ty) list =
-      match x with
-      | Not ->
-        let id = get () in
-        let tree1_id, varID', expID', env', typeList' = astTyping tree1 varID expID env typeList in
-        let typeList' : (Type.ty * Type.ty) list = (Var(tree1_id), Bool) :: (Var(id), Bool) :: typeList' in
-        id, varID', expID', env', typeList'
-      | Neg ->
-        let id = get () in
-        let tree1_id, varID', expID', env', typeList' = astTyping tree1 varID expID env typeList in
-        let typeList' : (Type.ty * Type.ty) list = (Var(tree1_id), Int) :: (Var(id), Int) :: typeList' in
-        id, varID', expID', env', typeList'
-      | Fun s ->
-        let id = get () in
-        let s_id = get () in
-        let varID' = (s_id, s) :: varID in
-        let env' = addVar s_id s env in
-        let tree1_id, varID', expID', env', typeList' = astTyping tree1 varID' expID env' typeList in
-        let typeList' : (Type.ty * Type.ty) list = (Var(id), Fun(Var(s_id), Var(tree1_id))) :: typeList' in
-        id, varID', expID', env', typeList'
-      | RecFun (s1, s2) ->
-        let id = get () in
-        let s1_id = get () in
-        let s2_id = get () in
-        let varID' = (s1_id, s1) :: (s2_id, s2) :: varID in
-        let env' = addVar s1_id s1 env in
-        let env' = addVar s2_id s2 env' in
-        let tree1_id, varID', expID', env', typeList' = astTyping tree1 varID' expID env' typeList in
-        let func_ty: Type.ty = Fun(Var(s2_id), Var(tree1_id)) in
-        let typeList' : (Type.ty * Type.ty) list = (Var(s1_id), func_ty) :: (Var(id), func_ty) :: typeList' in
-        id, varID', expID', env', typeList'
-    in
-
-    let binOpTyping (x: Exp.binOp) (tree1: Exp.ast) (tree2: Exp.ast) (varID: (int * string) list) (expID: (int * Exp.ast) list) (env: (string * int) list) (typeList: (Type.ty * Type.ty) list) 
-    : int * (int * string) list * (int * Exp.ast) list * (string * int) list * (Type.ty * Type.ty) list =
-      match x with
-      | Add | Sub | Mul | Div ->
-        let id = get () in
-        let tree1_id, varID', expID', env', typeList' = astTyping tree1 varID expID env typeList in
-        let tree2_id, varID', expID', env', typeList' = astTyping tree2 varID' expID' env' typeList' in
-        let typeList' : (Type.ty * Type.ty) list = (Var(tree1_id), Int)::(Var(tree2_id), Int)::(Var(id), Int)::typeList' in
-        id, varID', expID', env',typeList'
-      | Eq | Neq | Geq | Leq | Gt | Lt ->
-        let id = get () in
-        let tree1_id, varID', expID', env', typeList' = astTyping tree1 varID expID env typeList in
-        let tree2_id, varID', expID', env', typeList' = astTyping tree2 varID' expID' env' typeList' in
-        let typeList' : (Type.ty * Type.ty) list = (Var(tree1_id), Var(tree2_id))::(Var(id), Bool)::typeList' in 
-        id, varID', expID', env', typeList'
-      | And | Or ->
-        let id = get () in
-        let tree1_id, varID', expID', env', typeList' = astTyping tree1 varID expID env typeList in
-        let tree2_id, varID', expID', env', typeList' = astTyping tree2 varID' expID' env' typeList' in
-        let typeList' : (Type.ty * Type.ty) list = (Var(tree1_id), Bool)::(Var(tree2_id), Bool)::(Var(id), Bool)::typeList' in 
-        id, varID', expID', env', typeList'
-      | App ->
-        let id = get () in
-        let tree2_id, varID', expID', env', typeList' = astTyping tree2 varID expID env typeList in
-        let tree1_id, varID', expID', env', typeList' = astTyping tree1 varID' expID' env' typeList' in
-        let typeList' : (Type.ty * Type.ty) list = (Var(tree1_id), Fun(Var(tree2_id), Var(id)))::typeList' in
-        id, varID', expID', env', typeList'
-      | Cons ->
-        let id = get () in
-        let tree1_id, varID', expID', env', typeList' = astTyping tree1 varID expID env typeList in
-        let tree2_id, varID', expID', env', typeList' = astTyping tree2 varID' expID' env' typeList' in
-        let list_ty : Type.ty = List(Var(tree1_id)) in
-        let typeList' : (Type.ty * Type.ty) list = (Var(tree2_id), list_ty)::(Var(id), list_ty)::typeList' in
-        id, varID', expID', env', typeList'
-      | Pair ->
-        let id = get () in
-        let tree2_id, varID', expID', env', typeList' = astTyping tree2 varID expID env typeList in
-        let tree1_id, varID', expID', env', typeList' = astTyping tree1 varID' expID' env' typeList' in
-        let typeList' : (Type.ty * Type.ty) list = (Var(id), Pair(Var(tree1_id), Var(tree2_id)))::typeList' in
-        id, varID', expID', env', typeList'
-      | MatchP (s1, s2) ->
-        let id = get () in
-        let s1_id = get () in
-        let s2_id = get () in
-        let tree1_id, varID', expID', env', typeList' = astTyping tree1 varID expID env typeList in
-        let varID' = (s1_id, s1) :: (s2_id, s2) :: varID' in
-        let env' = addVar s1_id s1 env' in
-        let env' = addVar s2_id s2 env' in
-        let tree2_id, varID', expID', env', typeList' = astTyping tree2 varID' expID' env' typeList' in
-        let typeList' : (Type.ty * Type.ty) list = (Var(tree1_id), Pair(Var(s1_id), Var(s2_id)))::(Var(id), Var(tree2_id))::typeList' in
-        id, varID', expID', env', typeList'
-      | Let s ->
-        let id = get () in
-        let s_id = get () in
-        let tree1_id, varID', expID', env', typeList' = astTyping tree1 varID expID env typeList in
-        let varID' = (s_id, s) :: varID' in
-        let env' = addVar s_id s env' in
-        let tree2_id, varID', expID', env', typeList' = astTyping tree2 varID' expID' env' typeList' in
-        let typeList' : (Type.ty * Type.ty) list= (Var(id), Var(tree2_id))::(Var(s_id), Var(tree1_id))::typeList' in
-        id, varID', expID', env', typeList'
-      | LetRec (s1, s2) ->
-        let id = get () in
-        let s1_id = get () in
-        let s2_id = get () in
-        let varID' = (s1_id, s1) :: (s2_id, s2) :: varID in
-        let env' = addVar s1_id s1 env in
-        let env' = addVar s2_id s2 env' in
-        let tree1_id, varID', expID', env', typeList' = astTyping tree1 varID' expID env' typeList in
-        let func_ty : Type.ty = Fun(Var(s2_id), Var(tree1_id)) in
-        let env' = addVar s1_id s1 env' in
-        let tree2_id, varID', expID', env', typeList' = astTyping tree2 varID' expID' env' typeList' in
-        let typeList' : (Type.ty * Type.ty) list = (Var(s1_id), func_ty) :: (Var(id), Var(tree2_id)) :: typeList' in
-        id, varID', expID', env', typeList'
-    in
-
-    let trinOpTyping (x: Exp.trinOp) (tree1: Exp.ast) (tree2: Exp.ast) (tree3: Exp.ast) (varID: (int * string) list) (expID: (int * Exp.ast) list) (env: (string * int) list) (typeList: (Type.ty * Type.ty) list) 
-    : int * (int * string) list * (int * Exp.ast) list * (string * int) list * (Type.ty * Type.ty) list =
-      match x with
-      | Cond ->
-        let id = get () in
-        let tree1_id, varID', expID', env', typeList' = astTyping tree1 varID expID env typeList in
-        let tree2_id, varID', expID', env', typeList' = astTyping tree2 varID' expID' env' typeList' in
-        let tree3_id, varID', expID', env', typeList' = astTyping tree3 varID' expID' env' typeList' in
-        let typeList' : (Type.ty * Type.ty) list = (Var(tree1_id), Bool) :: (Var(tree2_id), Var(tree3_id)) :: (Var(id), Var(tree2_id)) :: (Var(id), Var(tree3_id)) :: typeList' in
-        id, varID', expID', env', typeList'
-    
-      | MatchL (s1, s2) ->
-        let id = get () in
-        let s1_id = get () in
-        let s2_id = get () in
-        let tree1_id, varID', expID', env', typeList' = astTyping tree1 varID expID env typeList in
-        let varID' = (s1_id, s1) :: (s2_id, s2) :: varID' in
-        let env' = addVar s1_id s1 env' in
-        let env' = addVar s2_id s2 env' in
-        let tree2_id, varID', expID', env', typeList' = astTyping tree2 varID' expID' env' typeList' in
-        let tree3_id, varID', expID', env', typeList' = astTyping tree3 varID' expID' env' typeList' in
-        let list_ty : Type.ty = List(Var(s1_id)) in
-        let typeList' : (Type.ty * Type.ty) list = (Var(tree1_id), list_ty) :: (Var(s2_id), list_ty) :: (Var(tree2_id), Var(tree3_id)) :: (Var(id), Var(tree2_id)) :: typeList' in
-        id, varID', expID', env', typeList'
-    in
-    match tree with
-    | Base x -> 
-      let id = get () in
-      let expID': (int * Exp.ast) list = (id, tree)::expID in
-      let x_id, varID', expID', env', typeList' = baseTyping x varID expID' env typeList in
-      let typeList': (Type.ty * Type.ty) list = (Var(id), Var(x_id))::typeList' in
-      id, varID', expID', env', typeList'
-    | UnOp (x, t1) ->
-      let id = get () in
-      let expID': (int * Exp.ast) list = (id, tree)::expID in
-      let id1 = get () in
-      let expID': (int * Exp.ast) list = (id1, t1)::expID' in
-      let x_id, varID', expID', env', typeList' = unOpTyping x t1 varID expID' env typeList in
-      let typeList': (Type.ty * Type.ty) list = (Var(id), Var(x_id))::typeList' in
-      id, varID', expID', env', typeList'
-    | BinOp (x, t1, t2) ->
-      let id = get () in
-      let expID': (int * Exp.ast) list = (id, tree)::expID in
-      let id1 = get () in
-      let expID': (int * Exp.ast) list = (id1, t1)::expID' in
-      let id2 = get () in
-      let expID': (int * Exp.ast) list = (id2, t2)::expID' in
-      let x_id, varID', expID', env', typeList' = binOpTyping x t1 t2 varID expID' env typeList in
-      let typeList': (Type.ty * Type.ty) list = (Var(id), Var(x_id))::typeList' in
-      id, varID', expID', env', typeList'
-    | TrinOp (x, t1, t2, t3) ->
-      let id = get () in
-      let expID': (int * Exp.ast) list = (id, tree)::expID in
-      let id1 = get () in
-      let expID': (int * Exp.ast) list = (id1, t1)::expID' in
-      let id2 = get () in
-      let expID': (int * Exp.ast) list = (id2, t2)::expID' in
-      let id3 = get () in
-      let expID': (int * Exp.ast) list = (id3, t3)::expID' in
-      let x_id, varID', expID', env', typeList' = trinOpTyping x t1 t2 t3 varID expID' env typeList in
-      let typeList': (Type.ty * Type.ty) list = (Var(id), Var(x_id))::typeList' in
-      id, varID', expID', env', typeList'
+    | Exp.TrinOp (Exp.Cond, e1, e2, e3) ->
+      eq (gen env e1) Type.Bool;
+      let t2 = gen env e2 in
+      let t3 = gen env e3 in
+      eq t2 t3; t2
+    | Exp.TrinOp (Exp.MatchL (x, xs), e1, e2, e3) ->
+      let a = fresh () in
+      eq (gen env e1) (Type.List a);
+      let t2 = gen env e2 in
+      let t3 = gen ((x, a) :: (xs, Type.List a) :: env) e3 in
+      eq t2 t3; t2
   in
-  let tree_id, _, _, _, typeList = astTyping tree [] [] [] [] in
-  match unify typeList with
-  | None -> None
-  | Some typing -> Some (List.assoc tree_id typing)
+
+  (* apply the unifier to a type *)
+  let rec apply (sol: (int * Type.ty) list) (t: Type.ty) : Type.ty =
+    match t with
+    | Type.Var i ->
+      begin match List.assoc_opt i sol with
+        | Some t' -> apply sol t'
+        | None -> t
+      end
+    | Type.List a -> Type.List (apply sol a)
+    | Type.Pair (a, b) -> Type.Pair (apply sol a, apply sol b)
+    | Type.Fun (a, b) -> Type.Fun (apply sol a, apply sol b)
+    | Type.Int | Type.Bool | Type.Unit -> t
+  in
+
+  match gen [] tree with
+  | exception Unbound -> None
+  | t ->
+    begin match unify (List.rev !constraints) with
+      | None -> None
+      | Some sol -> Some (apply sol t)
+    end

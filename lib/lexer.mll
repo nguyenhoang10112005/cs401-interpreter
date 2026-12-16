@@ -1,11 +1,11 @@
-(* James Bui *)
+(* Harry Nguyen, Huy Phan, Hoa Nguyen, Duc The Bui *)
 {
   open Parser
 }
 
 let digit = ['0'-'9']
 let nat = digit+
-let num = nat | ('-' nat)
+let num = nat
 let whitespace = [' ' '\t' '\n' '\r']
 let lowercase = ['a'-'z']
 let uppercase = ['A'-'Z']

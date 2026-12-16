@@ -1,9 +1,7 @@
 (library
- (name interpreter)
- (flags (:standard -w -27)))
+ (name lib))
 
 (ocamllex lexer)
 
-
 (menhir
-(modules parser))
+ (modules parser))
